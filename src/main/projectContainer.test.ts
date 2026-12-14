@@ -423,10 +423,39 @@ describe('parseProject — container hardening', () => {
     return patched
   }
 
+  /** Deterministic near-incompressible bytes, so the entry keeps roughly its
+   * own size when deflated and fflate's header validation (which rejects a
+   * declared size beyond ~1032x the stored data since 0.8.4) still parses the
+   * archive: the guard under test is then the application budget, not the
+   * library refusing to read the header. */
+  function incompressiblePayload(length: number): Uint8Array {
+    const bytes = new Uint8Array(length)
+    let state = 0x9e3779b9
+    for (let index = 0; index < length; index += 1) {
+      state ^= state << 13
+      state ^= state >>> 17
+      state ^= state << 5
+      state >>>= 0
+      bytes[index] = (state >>> 24) & 0xff
+    }
+    return bytes
+  }
+
   it('rejects an entry whose declared size exceeds the per-entry budget before inflating', () => {
-    const crafted = patchCentralUncompressedSize(packedDocument(), 300 * 1024 * 1024)
+    const crafted = patchCentralUncompressedSize(
+      zipSync({ 'document.json': [incompressiblePayload(600 * 1024), { level: 9 }] }),
+      300 * 1024 * 1024
+    )
     expect(() => parseProject(crafted)).toThrow(MigrationError)
     expect(() => parseProject(crafted)).toThrow(/too large or malformed/)
+  })
+
+  it('rejects a header lying beyond the DEFLATE expansion bound without inflating anything', () => {
+    const crafted = patchCentralUncompressedSize(packedDocument(), 300 * 1024 * 1024)
+    expect(() => parseProject(crafted)).toThrow(MigrationError)
+    // fflate >= 0.8.4 turns the impossible expansion ratio into a header error;
+    // either way nothing is decompressed and the document is never read.
+    expect(() => parseProject(crafted)).toThrow(/too large or malformed|not a valid OpenAnimator archive/)
   })
 
   it('rejects a container with more entries than the budget', () => {
